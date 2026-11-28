@@ -29,6 +29,11 @@
 # module auto-repeat. Each target keeps its own (see KEEP in
 # eve-settings-merge, which does the copy); --full copies them too.
 #
+# EVE escapes the markup in names saved in game: a filter saved from an
+# overview pack as "<color=...>name</color>" shows its tags as text.
+# --fix-filter-colors unescapes them in the source's files (rewriting them
+# too) before copying, so the targets get the fixed names.
+#
 # Dry run by default. Close every EVE client before --apply: EVE rewrites
 # these files when it exits.
 set -euo pipefail
@@ -60,7 +65,11 @@ from and written to its account's settings profile.
   -f, --full       also copy the settings each target keeps by default:
                    ship HUD module positions, weapon groups, drone groups,
                    module auto-repeat
-  -g, --graphics   copy the graphics settings (the "device" section of
+      --fix-filter-colors
+                   first fix the source's names saved with escaped tags
+                   (overview filters showing "<color=...>" as text) in
+                   its own files, then copy the fixed settings
+  -g, --graphics  copy the graphics settings (the "device" section of
                    core_public__.yaml: quality, resolution, window mode, UI
                    scale) from one settings profile to another
   -l, --list       list accounts, their profiles, characters and files
@@ -88,7 +97,7 @@ trim() {
   printf '%s' "${s%"${s##*[![:space:]]}"}"
 }
 
-apply=0 do_char=1 do_user=1 full=0 list=0 detect=0 graphics=0
+apply=0 do_char=1 do_user=1 full=0 list=0 detect=0 graphics=0 fix_colors=0
 args=()
 while (($#)); do
   case $1 in
@@ -96,6 +105,7 @@ while (($#)); do
     -c|--char-only) do_user=0 ;;
     -u|--user-only) do_char=0 ;;
     -f|--full) full=1 ;;
+    --fix-filter-colors) fix_colors=1 ;;
     -g|--graphics) graphics=1 ;;
     -l|--list) list=1 ;;
     -d|--detect) detect=1 ;;
@@ -108,6 +118,7 @@ while (($#)); do
 done
 ((do_char || do_user)) || die "--char-only and --user-only exclude each other"
 ((graphics + list + detect <= 1)) || die "--graphics, --list and --detect exclude each other"
+((fix_colors && graphics + list + detect)) && die "--fix-filter-colors goes with a copy, not --graphics, --list or --detect"
 [[ -d $settings_dir ]] || die "no settings folder at $settings_dir (set EVE_SETTINGS_DIR)"
 [[ -d $logs_dir ]] || die "no game logs at $logs_dir (set EVE_LOGS_DIR)"
 
@@ -657,6 +668,30 @@ if ((do_user)); then
   [[ -n $src_user ]] || die "no account file for ${name_of[$src]} yet; log in once, or use --char-only"
 fi
 
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+
+# --fix-filter-colors: fix the source's files first. fixed: "staged|file"
+# for each source file rewritten with its tags fixed; fixed_of: file ->
+# its staged fixed copy, which the copies are made from.
+fixed=()
+declare -A fixed_of=()
+if ((fix_colors)); then
+  srcs=()
+  ((do_char)) && srcs+=("$src_char")
+  ((do_user)) && srcs+=("$src_user")
+  for s in "${srcs[@]}"; do
+    f=$stage/fixed-${s##*/}
+    out=$("$merge" --fix-tags "$s" "$f") || die "could not read $(show "$s"); nothing changed"
+    [[ -e $f ]] || continue
+    echo "Fix $(show "$s") (${name_of[$src]}):"
+    sed 's/^/  /' <<<"$out"
+    fixed+=("$f|$s")
+    fixed_of[$s]=$f
+  done
+  ((${#fixed[@]})) || echo "Nothing to fix in ${name_of[$src]}'s settings."
+fi
+
 # Account name of an account file.
 user_label() {
   local acct=${1##*core_user_}
@@ -700,9 +735,9 @@ for id in "${targets[@]}"; do
     fi
   fi
 done
-((${#plan[@]})) || { echo "nothing to copy"; exit 0; }
+((${#plan[@]} || ${#fixed[@]})) || { echo "nothing to copy"; exit 0; }
 
-echo "From ${name_of[$src]}:"
+((${#plan[@]})) && echo "From ${name_of[$src]}${fixed[*]:+ (fixed)}:"
 for p in "${plan[@]}"; do
   IFS='|' read -r s b t <<<"$p"
   case ${t##*/} in
@@ -719,19 +754,18 @@ for p in "${plan[@]}"; do
   fi
   printf '  %-26s -> %-28s (%s)\n' "$(show "$s")" "$(show "$t")" "$label"
 done
-if ((!full)); then
+if ((!full && ${#plan[@]})); then
   echo "Each target keeps its own ship HUD module positions, weapon groups,"
   echo "drone groups and module auto-repeat (--full to copy them too)."
 fi
 
 # Build every new file before replacing any, so a file that can't be read
 # leaves everything as it was.
-stage=$(mktemp -d)
-trap 'rm -rf -- "$stage"' EXIT
 i=0
 for p in "${plan[@]}"; do
   IFS='|' read -r s b t <<<"$p"
   i=$((i + 1))
+  s=${fixed_of[$s]:-$s}
   if ((full)); then
     cp -- "$s" "$stage/$i"
   elif ! "$merge" "$s" "$b" "$stage/$i" >/dev/null; then
@@ -750,6 +784,11 @@ if pgrep -i '^exefile' >/dev/null; then
 fi
 
 backup=$backup_root/$(date +%Y%m%d-%H%M%S)
+for p in "${fixed[@]}"; do
+  IFS='|' read -r f s <<<"$p"
+  backup_file "$s"
+  cp -- "$f" "$s"
+done
 i=0
 for p in "${plan[@]}"; do
   IFS='|' read -r s b t <<<"$p"
