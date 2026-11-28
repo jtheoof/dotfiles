@@ -3,9 +3,18 @@
 target's own.
 
 usage: eve-settings-merge SOURCE TARGET OUTPUT
+       eve-settings-merge --fix-tags FILE OUTPUT
 
 Writes SOURCE to OUTPUT, except for the settings in KEEP, which come from
 TARGET (or are left out if TARGET has none). Used by eve-copy-settings.
+
+--fix-tags: EVE escapes markup in names saved in game, so an overview
+filter saved as "<color=0xFF66CCFF>Ships</color>" is stored as
+"&lt;color=0xFF66CCFF&gt;Ships&lt;/color&gt;" and shows its tags as text.
+Writes FILE to OUTPUT with such tags unescaped and prints each change. A
+fixed name that is already a key of the same dict (the filter the save was
+meant to overwrite) replaces it, or is dropped if both hold the same
+settings. OUTPUT is written only if something was fixed.
 
 The core_char_*.dat and core_user_*.dat files are EVE's binary marshal
 format: "~", a uint32 count of shared objects, one object, then that many
@@ -19,6 +28,7 @@ writes such files too, e.g. core_user__.dat).
 """
 import fnmatch
 import os
+import re
 import struct
 import sys
 
@@ -331,25 +341,150 @@ def merge(src_path, tgt_path, out_path):
     kept = []
     for path in KEEP:
         src = keep(src, tgt, path, [], kept)
-    data = dump(src)
+    write_checked(src, out_path, 'merged')
+    return kept
+
+
+# An escaped markup tag: &lt;color=0xFF66CCFF&gt;, &lt;/color&gt;, &lt;b&gt;...
+ESCAPED_TAG = re.compile(r'&lt;(/?[A-Za-z]+(?:=[^&<>]*)?)&gt;')
+
+
+def restring(node, s):
+    """String node with its text replaced by s, in the same encoding; None
+    for a kind of string this can't rewrite."""
+    op = node[1][0]
+    if op == 0x2E:
+        b = s.encode('utf-8')
+        n = len(b)
+    elif op == 0x12:
+        b = s.encode('utf-16-le')
+        n = len(b) // 2
+    elif op in (0x10, 0x13):
+        b = s.encode('latin-1')
+        n = len(b)
+    else:
+        return None
+    return ('raw', bytes([op]) + size(n) + b, s)
+
+
+def canon(node):
+    """A hashable form of a node, dicts unordered, to tell whether two
+    settings hold the same thing."""
+    kind = node[0]
+    if kind == 'raw':
+        return ('raw', node[1] if node[2] is None else node[2])
+    if kind == 'seq':
+        return ('seq', tuple(map(canon, node[2])))
+    if kind == 'dict':
+        return ('dict', frozenset((canon(k), canon(v)) for k, v in node[1]))
+    if kind == 'obj':
+        return ('obj', canon(node[1]), canon(node[2]))
+    return ('objex', node[1], canon(node[2]), tuple(map(canon, node[3])),
+            tuple((canon(k), canon(v)) for k, v in node[4]))
+
+
+def fix(node, path, changes):
+    """node with escaped tags unescaped in every string. Returns node
+    itself if nothing changed. Nothing is changed in place: shared objects
+    may appear in several places."""
+    kind = node[0]
+    if kind == 'raw':
+        s = node[2]
+        if not isinstance(s, str) or '&lt;' not in s:
+            return node
+        t = ESCAPED_TAG.sub(r'<\1>', s)
+        new = restring(node, t) if t != s else None
+        if new is None:
+            return node
+        changes.append('fixed     %s: %s' % ('/'.join(path), t))
+        return new
+    if kind == 'seq':
+        items = [fix(x, path, changes) for x in node[2]]
+        if all(a is b for a, b in zip(items, node[2])):
+            return node
+        return ('seq', node[1], items)
+    if kind == 'obj':
+        a, b = fix(node[1], path, changes), fix(node[2], path, changes)
+        return node if a is node[1] and b is node[2] else ('obj', a, b)
+    if kind == 'objex':
+        hdr = fix(node[2], path, changes)
+        items = [fix(x, path, changes) for x in node[3]]
+        pairs = [(fix(k, path, changes), fix(v, path, changes)) for k, v in node[4]]
+        if (hdr is node[2] and all(a is b for a, b in zip(items, node[3]))
+                and all(a is c and b is d for (a, b), (c, d) in zip(pairs, node[4]))):
+            return node
+        return ('objex', node[1], hdr, items, pairs)
+
+    # dict
+    items = []
+    changed = False
+    for k, v in node[1]:
+        name = key_of(k)
+        nk = fix(k, path, changes)
+        nv = fix(v, path + [str(name)] if name is not None else path, changes)
+        changed |= nk is not k or nv is not v
+        items.append((nk, nv, nk is not k))
+    if not changed:
+        return node
+    # A fixed key equal to another key: the setting saved under the escaped
+    # name is the newer one, meant to overwrite the other. It takes the
+    # other's place.
+    out = []
+    at = {}
+    for nk, nv, renamed in items:
+        name = key_of(nk)
+        i = at.get(name) if name is not None else None
+        if i is None:
+            if name is not None:
+                at[name] = len(out)
+            out.append((nk, nv, renamed))
+            continue
+        where = '/'.join(path + [str(name)])
+        ok, ov, orenamed = out[i]
+        if canon(ov) == canon(nv):
+            changes.append('dropped   %s: duplicate with the same settings' % where)
+        elif renamed:
+            changes.append('replaced  %s: by the newer one saved with escaped tags' % where)
+            out[i] = (ok, nv, True)
+        else:
+            changes.append('replaced  %s: by the newer one saved with escaped tags' % where)
+    return ('dict', [(k, v) for k, v, _ in out])
+
+
+def write_checked(node, out_path, what):
+    data = dump(node)
     try:
         check = Reader(data).top()
     except Error as e:
-        raise Error('re-reading the merged settings failed: %s' % e) from None
-    if not same(check, src):
-        raise Error('the merged settings do not read back the same')
+        raise Error('re-reading the %s settings failed: %s' % (what, e)) from None
+    if not same(check, node):
+        raise Error('the %s settings do not read back the same' % what)
     tmp = out_path + '.tmp'
     with open(tmp, 'wb') as f:
         f.write(data)
     os.replace(tmp, out_path)
-    return kept
+
+
+def fix_tags(path, out_path):
+    root = load(path)
+    if root[0] != 'dict':
+        raise Error('unexpected settings layout')
+    changes = []
+    new = fix(root, [], changes)
+    if new is not root:
+        write_checked(new, out_path, 'fixed')
+    return list(dict.fromkeys(changes))
 
 
 def main():
-    if len(sys.argv) != 4:
-        print(__doc__.split('\n\n')[1], file=sys.stderr)
-        return 2
     try:
+        if len(sys.argv) == 4 and sys.argv[1] == '--fix-tags':
+            for c in fix_tags(*sys.argv[2:]):
+                print(c)
+            return 0
+        if len(sys.argv) != 4:
+            print(__doc__.split('\n\n')[1], file=sys.stderr)
+            return 2
         kept = merge(*sys.argv[1:])
     except (Error, OSError) as e:
         print('eve-settings-merge: %s' % e, file=sys.stderr)
