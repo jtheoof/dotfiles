@@ -4,6 +4,7 @@ onboarding = false
 host_cursor = "native"
 pane_gaps = false
 prompt_new_tab_name = false
+focus_follows_mouse = true
 tab_bar_right = [{ type = "datetime", format = "%a %d %b %H:%M" }]
 
 [ui.sidebar.spaces]
