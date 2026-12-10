@@ -1,0 +1,5 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "aigateway/claude-opus-5-5[1m]",
+  "small_model": "aigateway/claude-haiku-5-5"
+}
