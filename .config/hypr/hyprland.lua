@@ -114,8 +114,8 @@ hl.window_rule({
 	float = true,
 })
 hl.window_rule({ match = { class = "^(zoom)$" }, float = true })
-hl.window_rule({ match = { class = "^(eve-online\\.exe)$", title = "^(EVE Launcher)$" }, float = true, center = true })
-hl.window_rule({ match = { class = "^(exefile\\.exe)$", title = "^(EVE( - .*)?)$" }, fullscreen = true })
+hl.window_rule({ match = { class = "^(eve-online\\.exe|steam_app_8500)$", title = "^(EVE Launcher)$" }, float = true, center = true })
+hl.window_rule({ match = { class = "^(exefile\\.exe|steam_app_8500)$", title = "^(EVE( - .*)?)$" }, fullscreen = true })
 hl.window_rule({ match = { class = "^(steam_app_1284210)$" }, center = true })
 hl.layer_rule({ match = { namespace = "^(quickshell)$" }, no_anim = true })
 hl.layer_rule({ match = { namespace = "^dms:.*" }, no_anim = true })
