@@ -20,3 +20,4 @@
 .config/opencode/service.json
 
 .claude/skills/synced/
+.claude/skills/.trash/
