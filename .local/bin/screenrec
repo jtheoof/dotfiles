@@ -8,6 +8,8 @@ geom=$(slurp) || exit 1
 file="$dir/$(date +%Y-%m-%d_%H-%M-%S).mp4"
 
 notify-send -t 1500 "Recording started" "Super+Shift+V to stop"
+# Hyprland's frames are already upright, but wf-recorder >= 0.6 rotates them again
+# on transformed outputs unless the filter mentions "transpose": hence the no-op.
 wf-recorder -g "$geom" -c libx264 -p preset=veryfast -p crf=23 \
-  -F "scale=trunc(iw/2)*2:trunc(ih/2)*2" -f "$file" &&
+  -F "scale=trunc(iw/2)*2:trunc(ih/2)*2,null@transpose" -f "$file" &&
   notify-send "Recording saved" "$file"
